@@ -10,11 +10,11 @@ runtime. The host models modal open/close and retained home focus; it does not
 validate Expo Router's native header presentation.
 
 Tests assert visible changes, accessible controls, navigation and saved values.
-Gesture cases use Gesture Handler’s official Jest setup and complete-stream
-`fireGestureHandler` utility, locating the detector within the accessible
-confirmation control. Native state events allow a queued camera callback to be
-interleaved during a partial gesture before cancellation. Test renderers cannot
-synthesize a real finger drag. Deliberately
+Gesture cases use Gesture Handler's official Jest setup and gesture controller,
+which finds the confirmation gesture by its test ID. The controller emits one
+native state at a time, so a queued camera callback can be interleaved during a
+partial gesture before cancellation. Test renderers cannot synthesize a real
+finger drag. Deliberately
 repeated native activation callbacks and queued camera callbacks exercise races
 that normal synchronous test event dispatch would hide. Fake timers allow the
 400 ms selection lock and final animation values to be checked without frame
