@@ -4,25 +4,19 @@ import {
   screen,
   act,
   cleanup,
-  within,
 } from "@testing-library/react-native";
 import { BarcodeScanningResult } from "expo-camera";
 import { setItemAsync } from "expo-secure-store";
 import { useState } from "react";
+import { AccessibilityInfo, Pressable, Text, View } from "react-native";
 import {
-  AccessibilityInfo,
-  DeviceEventEmitter,
-  Pressable,
-  Text,
-  View,
-} from "react-native";
-import {
-  Gesture,
-  GestureDetector,
   GestureHandlerRootView,
-  State,
+  type PanGesture,
 } from "react-native-gesture-handler";
-import { fireGestureHandler } from "react-native-gesture-handler/jest-utils";
+import {
+  createGestureController,
+  getByGestureTestId,
+} from "react-native-gesture-handler/jest-utils";
 import { useReducedMotion } from "react-native-reanimated";
 import { HomeScreen } from "../src/homeScreen/HomeScreen";
 import { MainStateProvider } from "../src/mainState/MainStateProvider";
@@ -125,19 +119,19 @@ const seed = (percentage = 20, hearts = 0, flames = 0) => {
 };
 
 const mount = async (initialRoute: Route = "/") => {
-  const result = render(<AppHost initialRoute={initialRoute} />);
+  const result = await render(<AppHost initialRoute={initialRoute} />);
   await flush();
   return result;
 };
 
-const scan = (data: string, x = 70) => {
+const scan = async (data: string, x = 70) => {
   const event: BarcodeScanningResult = {
     data: data,
     type: "qr",
     bounds: { origin: { x: x, y: 70 }, size: { width: 50, height: 50 } },
     cornerPoints: [],
   };
-  fireEvent(screen.getByTestId("camera"), "barcodeScanned", event);
+  await fireEvent(screen.getByTestId("camera"), "barcodeScanned", event);
 };
 
 const confirm = () =>
@@ -147,44 +141,25 @@ const confirm = () =>
     { nativeEvent: { actionName: "activate" } },
   );
 
-const confirmationPan = (): ReturnType<typeof Gesture.Pan> =>
-  within(screen.getByRole("button", { name: "Bekræft" })).UNSAFE_getByType(
-    GestureDetector,
-  ).props.gesture;
+// The controller emits one native state at a time, so a test can interleave a
+// queued camera callback with a partial gesture.
+const confirmationPan = () =>
+  createGestureController(getByGestureTestId("slide-to-confirm") as PanGesture);
 
-const slide = (translationX: number) => {
+// Worklets queues its React Native callbacks; run them inside act.
+const pan = (emitEvents: () => void) =>
   act(() => {
-    fireGestureHandler(confirmationPan(), [
-      { state: State.BEGAN, translationX: 0 },
-      { state: State.ACTIVE, translationX: 0 },
-      { state: State.ACTIVE, translationX: translationX },
-      { state: State.END, translationX: translationX },
-    ]);
+    emitEvents();
     jest.runAllTicks();
   });
-};
 
-// The official helper completes whole gesture streams. Native event emission
-// lets this test interleave a queued camera callback before cancellation.
-const nativePanState = (
-  pan: ReturnType<typeof Gesture.Pan>,
-  oldState: number,
-  state: number,
-  translationX = 0,
-  flushCallbacks = true,
-) => {
-  act(() => {
-    DeviceEventEmitter.emit("onGestureHandlerStateChange", {
-      handlerTag: pan.handlerTag,
-      oldState: oldState,
-      state: state,
-      translationX: translationX,
-      translationY: 0,
-      numberOfPointers: 1,
-    });
-    if (flushCallbacks) {
-      jest.runAllTicks();
-    }
+const slide = (translationX: number) => {
+  const controller = confirmationPan();
+  return pan(() => {
+    controller.begin();
+    controller.activate();
+    controller.update({ translationX: translationX });
+    controller.end({ translationX: translationX });
   });
 };
 
@@ -200,8 +175,8 @@ beforeEach(() => {
     .mockImplementation(() => undefined);
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   jest.clearAllTimers();
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -230,12 +205,12 @@ test.each([
   "scans and confirms the printed code %s through the real app",
   async (code, label, percentage, hearts, flames) => {
     await mount();
-    fireEvent.press(screen.getByText("Scan QR-kode"));
-    scan(String(code));
+    await fireEvent.press(screen.getByText("Scan QR-kode"));
+    await scan(String(code));
     expect(screen.getByText(String(label))).toBeOnTheScreen();
     expect(mockStorage.get("percentage")).toBe("20");
     expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
-    confirm();
+    await confirm();
     await finishFeedback();
     expect(
       screen.getByLabelText(`Batteri ${percentage} procent`),
@@ -251,67 +226,69 @@ test.each([
 
 test("unknown codes are distinct from no code and cannot be confirmed", async () => {
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
   expect(screen.getByText("Scan en QR-kode")).toBeOnTheScreen();
-  scan("https://unrelated.example");
+  await scan("https://unrelated.example");
   expect(screen.getByText("Ukendt QR-kode")).toBeOnTheScreen();
   expect(screen.getByRole("button", { name: "Bekræft" })).toBeDisabled();
-  confirm();
+  await confirm();
   expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+  await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
   expect(screen.getByLabelText("Batteri 20 procent")).toBeOnTheScreen();
 });
 
 test("locks selection during a gesture and termination never applies a change", async () => {
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+025pp");
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+025pp");
   const queuedCameraCallback =
     screen.getByTestId("camera").props.onBarcodeScanned;
-  const pan = confirmationPan();
-  nativePanState(pan, State.UNDETERMINED, State.BEGAN);
+  const controller = confirmationPan();
+  await pan(() => controller.begin());
   // Native camera events can already be queued before the handler is detached.
-  act(() =>
+  await act(() =>
     queuedCameraCallback({
       data: "-020pp",
       bounds: { origin: { x: 70, y: 70 }, size: { width: 50, height: 50 } },
     }),
   );
   expect(screen.getByText("+ 25%")).toBeOnTheScreen();
-  nativePanState(pan, State.BEGAN, State.ACTIVE);
-  nativePanState(pan, State.ACTIVE, State.CANCELLED, 200);
+  await pan(() => controller.activate());
+  expect(screen.getByTestId("camera").props.onBarcodeScanned).toBeUndefined();
+  await pan(() => controller.cancel({ translationX: 200 }));
   await flush();
+  expect(screen.getByTestId("camera").props.onBarcodeScanned).toBeDefined();
   expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
   expect(screen.getByText("+ 25%")).toBeOnTheScreen();
-  slide(110);
+  await slide(110);
   await finishFeedback();
   expect(screen.getByLabelText("Batteri 45 procent")).toBeOnTheScreen();
 });
 
 test("a short slide cancels and a challenger must displace the selected code for 400 ms", async () => {
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+005pp");
-  slide(30);
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+005pp");
+  await slide(30);
   expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
-  scan("+040pp");
+  await scan("+040pp");
   await act(async () => {
     jest.advanceTimersByTime(200);
   });
-  scan("+005pp");
-  scan("+040pp");
+  await scan("+005pp");
+  await scan("+040pp");
   expect(screen.getByText("+ 5%")).toBeOnTheScreen();
   await act(async () => {
     jest.advanceTimersByTime(200);
   });
-  scan("+040pp");
+  await scan("+040pp");
   expect(screen.getByText("+ 5%")).toBeOnTheScreen();
   await act(async () => {
     jest.advanceTimersByTime(201);
   });
-  scan("+040pp");
+  await scan("+040pp");
   expect(screen.getByText("+ 40%")).toBeOnTheScreen();
-  fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+  await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
   await act(async () => {
     jest.advanceTimersByTime(5_000);
   });
@@ -329,11 +306,11 @@ test("waits for persistence and registers repeated confirmation events only once
     mockStorage.set(key, value);
   });
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+025pp");
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+025pp");
   const activation = screen.getByRole("button", { name: "Bekræft" }).props
     .onAccessibilityAction;
-  act(() => {
+  await act(() => {
     activation({ nativeEvent: { actionName: "activate" } });
     activation({ nativeEvent: { actionName: "activate" } });
   });
@@ -352,12 +329,12 @@ test("waits for persistence and registers repeated confirmation events only once
 test("failed persistence rolls back progress, stays in scanner and permits retry", async () => {
   seed(80, 2, 1);
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+025pp");
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+025pp");
   jest
     .mocked(setItemAsync)
     .mockRejectedValueOnce(new Error("disk unavailable"));
-  confirm();
+  await confirm();
   await flush();
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Ændringen kunne ikke gemmes. Prøv igen.",
@@ -368,7 +345,7 @@ test("failed persistence rolls back progress, stays in scanner and permits retry
     hearts: "2",
     flames: "1",
   });
-  confirm();
+  await confirm();
   await finishFeedback();
   expect(screen.getByLabelText("Batteri 5 procent")).toBeOnTheScreen();
   expect(screen.getByLabelText("3 hjerter")).toBeOnTheScreen();
@@ -377,17 +354,17 @@ test("failed persistence rolls back progress, stays in scanner and permits retry
 test("closing scanner and reset preserves progress; confirming reset saves initial values once", async () => {
   seed(80, 2, 1);
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+heart");
-  fireEvent.press(screen.getByRole("button", { name: "Luk" }));
-  fireEvent.press(screen.getByText("Nulstil"));
-  fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+heart");
+  await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+  await fireEvent.press(screen.getByText("Nulstil"));
+  await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
   expect(screen.getByLabelText("Batteri 80 procent")).toBeOnTheScreen();
   expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByText("Nulstil"));
+  await fireEvent.press(screen.getByText("Nulstil"));
   const activation = screen.getByRole("button", { name: "Bekræft" }).props
     .onAccessibilityTap;
-  act(() => {
+  await act(() => {
     activation();
     activation();
   });
@@ -403,18 +380,18 @@ test.each([true, false])(
   async reducedMotion => {
     jest.mocked(useReducedMotion).mockReturnValue(reducedMotion);
     const result = await mount();
-    fireEvent.press(screen.getByText("Scan QR-kode"));
-    scan("+heart");
-    confirm();
+    await fireEvent.press(screen.getByText("Scan QR-kode"));
+    await scan("+heart");
+    await confirm();
     await finishFeedback();
     expect(screen.getByLabelText("1 hjerter")).toBeOnTheScreen();
     expect(screen.getByLabelText("Trivselsscore 120")).toBeOnTheScreen();
     expect(AccessibilityInfo.announceForAccessibility).toHaveBeenCalledTimes(1);
-    fireEvent.press(screen.getByText("Scan QR-kode"));
-    fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+    await fireEvent.press(screen.getByText("Scan QR-kode"));
+    await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
     await finishFeedback();
     expect(AccessibilityInfo.announceForAccessibility).toHaveBeenCalledTimes(1);
-    result.unmount();
+    await result.unmount();
     await mount();
     await finishFeedback();
     expect(screen.getByLabelText("Trivselsscore 120")).toBeOnTheScreen();
@@ -431,9 +408,9 @@ test.each([
   async scenario => {
     seed(scenario.starting, 2, 1);
     await mount();
-    fireEvent.press(screen.getByText("Scan QR-kode"));
-    scan(scenario.code);
-    confirm();
+    await fireEvent.press(screen.getByText("Scan QR-kode"));
+    await scan(scenario.code);
+    await confirm();
     await finishFeedback();
     expect(
       screen.getByLabelText(`Batteri ${scenario.expected} procent`),
@@ -449,13 +426,13 @@ test.each([
 test("reset remains open until persistence completes and permits retry after failure", async () => {
   seed(80, 2, 1);
   await mount();
-  fireEvent.press(screen.getByText("Nulstil"));
+  await fireEvent.press(screen.getByText("Nulstil"));
   let failWrite: ((reason: Error) => void) | undefined;
   const blockedWrite = new Promise<void>((_resolve, reject) => {
     failWrite = reject;
   });
   jest.mocked(setItemAsync).mockImplementationOnce(async () => blockedWrite);
-  confirm();
+  await confirm();
   await flush();
   expect(screen.getByText(/Bekræft at du vil nulstille/)).toBeOnTheScreen();
   expect(screen.getByRole("button", { name: "Bekræft" })).toBeDisabled();
@@ -472,7 +449,7 @@ test("reset remains open until persistence completes and permits retry after fai
     hearts: "2",
     flames: "1",
   });
-  confirm();
+  await confirm();
   await flush();
   expect(screen.getByLabelText("Batteri 20 procent")).toBeOnTheScreen();
   expect(Object.fromEntries(mockStorage)).toEqual({
@@ -485,8 +462,8 @@ test("reset remains open until persistence completes and permits retry after fai
 test("a directly opened scanner replaces its route with home after confirmation", async () => {
   mockCanGoBack = false;
   await mount("/scan");
-  scan("+025pp");
-  confirm();
+  await scan("+025pp");
+  await confirm();
   await finishFeedback();
   expect(screen.queryByTestId("camera")).toBeNull();
   expect(screen.getByLabelText("Batteri 45 procent")).toBeOnTheScreen();
@@ -497,7 +474,7 @@ test("a directly opened scanner replaces its route with home after confirmation"
 test("reset previews empty hearts and flames without changing earned progress", async () => {
   seed(80, 2, 3);
   await mount();
-  fireEvent.press(screen.getByText("Nulstil"));
+  await fireEvent.press(screen.getByText("Nulstil"));
   expect(screen.getByLabelText("0 hjerter")).toBeOnTheScreen();
   expect(screen.getByLabelText("0 flammer")).toBeOnTheScreen();
   expect(jest.mocked(setItemAsync)).not.toHaveBeenCalled();
@@ -506,32 +483,32 @@ test("reset previews empty hearts and flames without changing earned progress", 
     hearts: "2",
     flames: "3",
   });
-  fireEvent.press(screen.getByRole("button", { name: "Luk" }));
+  await fireEvent.press(screen.getByRole("button", { name: "Luk" }));
   expect(screen.getByLabelText("2 hjerter")).toBeOnTheScreen();
   expect(screen.getByLabelText("3 flammer")).toBeOnTheScreen();
 });
 
 test("a delayed gesture start locks the displayed code together with the applied code", async () => {
   await mount();
-  fireEvent.press(screen.getByText("Scan QR-kode"));
-  scan("+025pp");
-  scan("+040pp");
+  await fireEvent.press(screen.getByText("Scan QR-kode"));
+  await scan("+025pp");
+  await scan("+040pp");
   // Let the challenger stay visible without consuming the Worklets RN queue.
   jest.setSystemTime(Date.now() + 200);
-  scan("+040pp");
+  await scan("+040pp");
   // Publish the currently rendered gesture callbacks to the native registry.
   await flush();
-  const pan = confirmationPan();
-  nativePanState(pan, State.UNDETERMINED, State.BEGAN, 0, false);
+  const controller = confirmationPan();
+  controller.begin();
   jest.setSystemTime(Date.now() + 201);
-  scan("+040pp");
+  await scan("+040pp");
   expect(screen.getByText("+ 40%")).toBeOnTheScreen();
 
   // The pending native-start callback captured +25 before the camera switched.
-  act(() => jest.runAllTicks());
+  await act(() => jest.runAllTicks());
   expect(screen.getByText("+ 25%")).toBeOnTheScreen();
-  nativePanState(pan, State.BEGAN, State.ACTIVE);
-  nativePanState(pan, State.ACTIVE, State.END, 110);
+  await pan(() => controller.activate());
+  await pan(() => controller.end({ translationX: 110 }));
   await finishFeedback();
   expect(screen.getByLabelText("Batteri 45 procent")).toBeOnTheScreen();
   expect(mockStorage.get("percentage")).toBe("45");

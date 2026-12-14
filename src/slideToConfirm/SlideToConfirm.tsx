@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { AccessibilityActionEvent, View } from "react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
   clamp,
@@ -62,28 +62,25 @@ export const SlideToConfirm = (props: Props) => {
     }
   };
 
-  const pan = Gesture.Pan()
-    .enabled(!props.disabled)
-    .activeOffsetX([-10, 10])
-    .failOffsetY([-20, 20])
-    .onBegin(() => {
+  const pan = usePanGesture({
+    activeOffsetX: [-10, 10],
+    enabled: !props.disabled,
+    failOffsetY: [-20, 20],
+    onBegin: () => {
       cancelAnimation(animatedPosition);
       animatedPosition.set(0);
       scheduleOnRN(beginInteraction);
-    })
-    .onChange(event => {
-      animatedPosition.set(clamp(event.translationX, 0, maxDx));
-    })
-    .onEnd((event, success) => {
-      if (success) {
+    },
+    onDeactivate: event => {
+      if (!event.canceled) {
         scheduleOnRN(
           finishInteraction,
           maxDx - event.translationX <= dropZoneWidth,
         );
       }
-    })
-    .onFinalize((_event, success) => {
-      if (!success) {
+    },
+    onFinalize: event => {
+      if (event.canceled) {
         scheduleOnRN(finishInteraction, false);
       }
       animatedPosition.set(
@@ -91,7 +88,12 @@ export const SlideToConfirm = (props: Props) => {
           duration: reducedMotion ? 0 : 100,
         }),
       );
-    });
+    },
+    onUpdate: event => {
+      animatedPosition.set(clamp(event.translationX, 0, maxDx));
+    },
+    testID: "slide-to-confirm",
+  });
 
   const animatedTranslation = useAnimatedStyle(() => {
     return {

@@ -1,9 +1,13 @@
-import { Pressable, View, type PressableProps } from "react-native";
+import {
+  Pressable,
+  type PressableInstance,
+  type PressableProps,
+} from "react-native";
 import { useColors } from "../colors/useColors";
 import { ThemedText } from "./ThemedText";
 
 type Props = Omit<PressableProps, "style">
-  & React.RefAttributes<View> & { children: string };
+  & React.RefAttributes<PressableInstance> & { children: string };
 
 export const ThemedTextButton = ({ children, ...otherProps }: Props) => {
   const colors = useColors();
